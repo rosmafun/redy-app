@@ -36,6 +36,70 @@ import { GitHubSyncModal } from './components/GitHubSyncModal';
 
 const LEGACY_STORAGE_KEY = 'redy_productivity_store_v1';
 const STORAGE_KEY = 'redy_productivity_store_v2';
+const TIMER_STORAGE_KEY = 'redy_timer_state_v1';
+
+interface PersistedTimerState {
+  mode: PomodoroMode;
+  totalSeconds: number;
+  secondsLeft: number;
+  isRunning: boolean;
+  endTimeMs: number | null;
+  sessionStartAt: string | null;
+  cycleCount: number;
+  pendingPlusFive: boolean;
+}
+
+function loadInitialTimerState(settings: PomodoroSettings): PersistedTimerState {
+  const fallbackDur = getDurationForMode('work', settings);
+  const fallback: PersistedTimerState = {
+    mode: 'work',
+    totalSeconds: fallbackDur,
+    secondsLeft: fallbackDur,
+    isRunning: false,
+    endTimeMs: null,
+    sessionStartAt: null,
+    cycleCount: 0,
+    pendingPlusFive: false,
+  };
+  try {
+    const raw = localStorage.getItem(TIMER_STORAGE_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<PersistedTimerState>;
+    if (!parsed || !parsed.mode || typeof parsed.totalSeconds !== 'number') return fallback;
+
+    const validMode: PomodoroMode =
+      parsed.mode === 'work' || parsed.mode === 'shortBreak' || parsed.mode === 'longBreak'
+        ? parsed.mode
+        : 'work';
+
+    if (parsed.isRunning && typeof parsed.endTimeMs === 'number') {
+      const remaining = Math.ceil((parsed.endTimeMs - Date.now()) / 1000);
+      return {
+        mode: validMode,
+        totalSeconds: Math.max(60, parsed.totalSeconds),
+        secondsLeft: Math.max(0, remaining),
+        isRunning: true,
+        endTimeMs: parsed.endTimeMs,
+        sessionStartAt: parsed.sessionStartAt ?? null,
+        cycleCount: typeof parsed.cycleCount === 'number' ? parsed.cycleCount : 0,
+        pendingPlusFive: Boolean(parsed.pendingPlusFive),
+      };
+    }
+
+    return {
+      mode: validMode,
+      totalSeconds: Math.max(60, parsed.totalSeconds),
+      secondsLeft: Math.max(1, typeof parsed.secondsLeft === 'number' ? parsed.secondsLeft : parsed.totalSeconds),
+      isRunning: false,
+      endTimeMs: null,
+      sessionStartAt: parsed.sessionStartAt ?? null,
+      cycleCount: typeof parsed.cycleCount === 'number' ? parsed.cycleCount : 0,
+      pendingPlusFive: Boolean(parsed.pendingPlusFive),
+    };
+  } catch {
+    return fallback;
+  }
+}
 
 function loadInitialStore(): RedyStore {
   try {
@@ -99,23 +163,43 @@ export const App: React.FC = () => {
     });
   }, []);
 
-  // Timer state
-  const [mode, setMode] = useState<PomodoroMode>('work');
-  const [totalSeconds, setTotalSeconds] = useState<number>(() =>
-    getDurationForMode('work', loadInitialStore().settings)
-  );
-  const [secondsLeft, setSecondsLeft] = useState<number>(() =>
-    getDurationForMode('work', loadInitialStore().settings)
-  );
-  const [isRunning, setIsRunning] = useState<boolean>(false);
-  const [cycleCount, setCycleCount] = useState<number>(0);
-  const [pendingPlusFive, setPendingPlusFive] = useState<boolean>(false);
+  // Timer state (hydrated from localStorage so reloading the page preserves the exact running/paused Pomodoro)
+  const initialTimerRef = useRef<PersistedTimerState | null>(null);
+  if (!initialTimerRef.current) {
+    initialTimerRef.current = loadInitialTimerState(store.settings);
+  }
+  const [mode, setMode] = useState<PomodoroMode>(initialTimerRef.current.mode);
+  const [totalSeconds, setTotalSeconds] = useState<number>(initialTimerRef.current.totalSeconds);
+  const [secondsLeft, setSecondsLeft] = useState<number>(initialTimerRef.current.secondsLeft);
+  const [isRunning, setIsRunning] = useState<boolean>(initialTimerRef.current.isRunning);
+  const [cycleCount, setCycleCount] = useState<number>(initialTimerRef.current.cycleCount);
+  const [pendingPlusFive, setPendingPlusFive] = useState<boolean>(initialTimerRef.current.pendingPlusFive);
 
-  const sessionStartRef = useRef<string | null>(null);
-  const endTimeRef = useRef<number | null>(null);
+  const sessionStartRef = useRef<string | null>(initialTimerRef.current.sessionStartAt);
+  const endTimeRef = useRef<number | null>(initialTimerRef.current.endTimeMs);
+
+  // Persist live timer state to localStorage on every state change
+  useEffect(() => {
+    try {
+      const snapshot: PersistedTimerState = {
+        mode,
+        totalSeconds,
+        secondsLeft,
+        isRunning,
+        endTimeMs: isRunning ? endTimeRef.current : null,
+        sessionStartAt: sessionStartRef.current,
+        cycleCount,
+        pendingPlusFive,
+      };
+      localStorage.setItem(TIMER_STORAGE_KEY, JSON.stringify(snapshot));
+    } catch {
+      // ignore storage errors
+    }
+  }, [mode, totalSeconds, secondsLeft, isRunning, cycleCount, pendingPlusFive]);
 
   const modeRef = useRef(mode);
   const totalSecondsRef = useRef(totalSeconds);
+  const secondsLeftRef = useRef(secondsLeft);
   const cycleCountRef = useRef(cycleCount);
   const settingsRef = useRef(store.settings);
   useEffect(() => {
@@ -124,6 +208,9 @@ export const App: React.FC = () => {
   useEffect(() => {
     totalSecondsRef.current = totalSeconds;
   }, [totalSeconds]);
+  useEffect(() => {
+    secondsLeftRef.current = secondsLeft;
+  }, [secondsLeft]);
   useEffect(() => {
     cycleCountRef.current = cycleCount;
   }, [cycleCount]);
@@ -172,7 +259,7 @@ export const App: React.FC = () => {
         if (res.action === 'pulled') {
           skipNextAutoPushRef.current = true;
           setStore(res.store);
-          if (!isRunning) {
+          if (!isRunning && secondsLeftRef.current === totalSecondsRef.current) {
             const dur = getDurationForMode(modeRef.current, res.store.settings);
             setTotalSeconds(dur);
             setSecondsLeft(dur);
