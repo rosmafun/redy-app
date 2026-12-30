@@ -236,9 +236,11 @@ export function createSeedStore(): RedyStore {
       longBreakInterval: 4,
       autoStartBreaks: true,
       soundEnabled: true,
+      notificationsEnabled: true,
       offerPlusFive: false,
       dailyGoalMinutes: 240, // 4h/día default goal (matches streak light vs goal-met clearly!)
     },
+    updatedAt: new Date().toISOString(),
     activeTaskId: 'task_3',
     lastBackupAt: isoOffset(2, 18, 0),
   };
@@ -262,9 +264,11 @@ export function createEmptyStore(): RedyStore {
       longBreakInterval: 4,
       autoStartBreaks: true,
       soundEnabled: true,
+      notificationsEnabled: true,
       offerPlusFive: false,
       dailyGoalMinutes: 240,
     },
+    updatedAt: new Date(0).toISOString(),
     activeTaskId: null,
     lastBackupAt: null,
   };

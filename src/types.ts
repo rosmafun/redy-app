@@ -59,12 +59,14 @@ export interface PomodoroSettings {
   longBreakInterval: number;
   autoStartBreaks: boolean;
   soundEnabled: boolean;
+  notificationsEnabled: boolean;
   offerPlusFive: boolean;
   dailyGoalMinutes: number;
 }
 
 export interface RedyStore {
   version: number;
+  updatedAt?: string;
   tasks: Task[];
   projects: Project[];
   customTypes: string[];

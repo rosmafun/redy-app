@@ -9,6 +9,11 @@ import {
   pad2,
 } from '../utils/time';
 import { playChime } from '../utils/sound';
+import {
+  getNotificationPermission,
+  requestNotificationPermission,
+  sendSystemNotification,
+} from '../utils/notifications';
 
 interface ModesAndDetailViewProps {
   settings: PomodoroSettings;
@@ -316,7 +321,34 @@ export const ModesAndDetailView: React.FC<ModesAndDetailViewProps> = ({
               >
                 <span className="redy-switch-knob" />
               </button>
-              <span>Aviso suave al cambiar (3 campanadas)</span>
+              <span>Campana fuerte (3 veces)</span>
+            </label>
+
+            <label className="redy-toggle-label">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={settings.notificationsEnabled && getNotificationPermission() === 'granted'}
+                className={`redy-switch ${
+                  settings.notificationsEnabled && getNotificationPermission() === 'granted' ? 'is-on' : ''
+                }`}
+                onClick={async () => {
+                  if (!settings.notificationsEnabled || getNotificationPermission() !== 'granted') {
+                    const perm = await requestNotificationPermission();
+                    if (perm === 'granted') {
+                      onUpdateSettings({ notificationsEnabled: true });
+                      sendSystemNotification('Notificaciones activadas en Redy', 'Te avisaremos aunque estés en otra pestaña.');
+                    } else {
+                      onUpdateSettings({ notificationsEnabled: false });
+                    }
+                  } else {
+                    onUpdateSettings({ notificationsEnabled: false });
+                  }
+                }}
+              >
+                <span className="redy-switch-knob" />
+              </button>
+              <span>Notificación del navegador</span>
             </label>
 
             <label className="redy-toggle-label">
@@ -329,8 +361,29 @@ export const ModesAndDetailView: React.FC<ModesAndDetailViewProps> = ({
               >
                 <span className="redy-switch-knob" />
               </button>
-              <span>Ofrecer +5 min al terminar bloque</span>
+              <span>Ofrecer +5 min al terminar</span>
             </label>
+          </div>
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+            <button
+              type="button"
+              className="redy-btn-subtle"
+              style={{ padding: '7px 12px', fontSize: 11, fontWeight: 700 }}
+              onClick={async () => {
+                playChime('work', 3);
+                const perm = await requestNotificationPermission();
+                if (perm === 'granted') {
+                  onUpdateSettings({ notificationsEnabled: true });
+                  sendSystemNotification(
+                    '¡Pomodoro terminado! (Prueba)',
+                    'Así te avisará Redy incluso cuando estés en otra pestaña o app.'
+                  );
+                }
+              }}
+            >
+              Probar sonido (×3) + notificación
+            </button>
           </div>
         </section>
       </div>

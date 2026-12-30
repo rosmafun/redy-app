@@ -4,7 +4,9 @@ let sharedCtx: AudioContext | null = null;
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
-  const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  const Ctx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
   if (!Ctx) return null;
   if (!sharedCtx) sharedCtx = new Ctx();
   if (sharedCtx.state === 'suspended') {
@@ -14,7 +16,7 @@ function getAudioContext(): AudioContext | null {
 }
 
 /**
- * Plays a gentle, pleasant bell chime using Web Audio API.
+ * Plays a clear, resonant harmonic bell chime audible even over background music.
  * Defaults to 3 consecutive rings when a pomodoro or break completes.
  */
 export function playChime(mode: PomodoroMode = 'work', repeats = 3): void {
@@ -24,30 +26,47 @@ export function playChime(mode: PomodoroMode = 'work', repeats = 3): void {
   const baseNow = ctx.currentTime;
   const notes =
     mode === 'work'
-      ? [523.25, 659.25, 783.99] // C5 -> E5 -> G5 (calm completion chord)
+      ? [587.33, 739.99, 880.0]   // D5 -> F#5 -> A5 (bright, cuts clearly through music)
       : mode === 'shortBreak'
-      ? [587.33, 440.0]          // D5 -> A4 (gentle back-to-focus chime)
-      : [493.88, 659.25, 987.77]; // B4 -> E5 -> B5 (open bell)
+      ? [659.25, 523.25]          // E5 -> C5 (crisp return-to-focus double bell)
+      : [523.25, 659.25, 1046.5]; // C5 -> E5 -> C6 (clear high chime)
 
-  const repeatSpacing = 1.15; // seconds between each ring
+  const repeatSpacing = 1.1;
 
   for (let rep = 0; rep < repeats; rep++) {
     const startOffset = baseNow + rep * repeatSpacing;
     notes.forEach((freq, i) => {
-      const t0 = startOffset + i * 0.16;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, t0);
+      const t0 = startOffset + i * 0.15;
 
-      gain.gain.setValueAtTime(0.0001, t0);
-      gain.gain.exponentialRampToValueAtTime(0.15, t0 + 0.03);
-      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.85);
+      // Fundamental (triangle cuts through music much better than pure sine)
+      const oscMain = ctx.createOscillator();
+      const gainMain = ctx.createGain();
+      oscMain.type = 'triangle';
+      oscMain.frequency.setValueAtTime(freq, t0);
 
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(t0);
-      osc.stop(t0 + 0.9);
+      gainMain.gain.setValueAtTime(0.0001, t0);
+      gainMain.gain.exponentialRampToValueAtTime(0.42, t0 + 0.02);
+      gainMain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.85);
+
+      oscMain.connect(gainMain);
+      gainMain.connect(ctx.destination);
+      oscMain.start(t0);
+      oscMain.stop(t0 + 0.9);
+
+      // Crisp bell overtone (2x harmonic)
+      const oscOver = ctx.createOscillator();
+      const gainOver = ctx.createGain();
+      oscOver.type = 'sine';
+      oscOver.frequency.setValueAtTime(freq * 2, t0);
+
+      gainOver.gain.setValueAtTime(0.0001, t0);
+      gainOver.gain.exponentialRampToValueAtTime(0.18, t0 + 0.015);
+      gainOver.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.45);
+
+      oscOver.connect(gainOver);
+      gainOver.connect(ctx.destination);
+      oscOver.start(t0);
+      oscOver.stop(t0 + 0.5);
     });
   }
 }

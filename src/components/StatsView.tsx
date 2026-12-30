@@ -20,6 +20,8 @@ interface StatsViewProps {
   projects: Project[];
   sessions: PomodoroSession[];
   settings: PomodoroSettings;
+  isGitHubConnected: boolean;
+  onOpenGitHubSync: () => void;
   onImportBackup: (jsonText: string) => void;
   onBackupExported: () => void;
   onResetToSeed: () => void;
@@ -40,6 +42,8 @@ export const StatsView: React.FC<StatsViewProps> = ({
   projects,
   sessions,
   settings,
+  isGitHubConnected,
+  onOpenGitHubSync,
   onImportBackup,
   onBackupExported,
   onResetToSeed,
@@ -468,6 +472,21 @@ export const StatsView: React.FC<StatsViewProps> = ({
               </div>
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <button
+                  type="button"
+                  style={{
+                    width: '100%',
+                    padding: '10px 14px',
+                    background: isGitHubConnected ? 'var(--redy-short)' : 'var(--redy-work)',
+                    color: 'var(--redy-ink)',
+                    fontSize: 13,
+                    fontWeight: 700,
+                  }}
+                  onClick={onOpenGitHubSync}
+                >
+                  {isGitHubConnected ? 'GitHub Sync conectado ✓' : 'Sincronizar en 2 PCs (GitHub)'}
+                </button>
+
                 <button
                   type="button"
                   className="redy-btn-black"
