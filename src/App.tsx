@@ -49,55 +49,17 @@ interface PersistedTimerState {
   pendingPlusFive: boolean;
 }
 
-function loadInitialTimerState(settings: PomodoroSettings): PersistedTimerState {
-  const fallbackDur = getDurationForMode('work', settings);
-  const fallback: PersistedTimerState = {
-    mode: 'work',
-    totalSeconds: fallbackDur,
-    secondsLeft: fallbackDur,
-    isRunning: false,
-    endTimeMs: null,
-    sessionStartAt: null,
-    cycleCount: 0,
-    pendingPlusFive: false,
-  };
+function getDurationForMode(mode: PomodoroMode, settings: PomodoroSettings): number {
+  if (mode === 'work') return settings.workMinutes * 60;
+  if (mode === 'shortBreak') return settings.shortBreakMinutes * 60;
+  return settings.longBreakMinutes * 60;
+}
+
+function writeTimerStorage(state: PersistedTimerState): void {
   try {
-    const raw = localStorage.getItem(TIMER_STORAGE_KEY);
-    if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as Partial<PersistedTimerState>;
-    if (!parsed || !parsed.mode || typeof parsed.totalSeconds !== 'number') return fallback;
-
-    const validMode: PomodoroMode =
-      parsed.mode === 'work' || parsed.mode === 'shortBreak' || parsed.mode === 'longBreak'
-        ? parsed.mode
-        : 'work';
-
-    if (parsed.isRunning && typeof parsed.endTimeMs === 'number') {
-      const remaining = Math.ceil((parsed.endTimeMs - Date.now()) / 1000);
-      return {
-        mode: validMode,
-        totalSeconds: Math.max(60, parsed.totalSeconds),
-        secondsLeft: Math.max(0, remaining),
-        isRunning: true,
-        endTimeMs: parsed.endTimeMs,
-        sessionStartAt: parsed.sessionStartAt ?? null,
-        cycleCount: typeof parsed.cycleCount === 'number' ? parsed.cycleCount : 0,
-        pendingPlusFive: Boolean(parsed.pendingPlusFive),
-      };
-    }
-
-    return {
-      mode: validMode,
-      totalSeconds: Math.max(60, parsed.totalSeconds),
-      secondsLeft: Math.max(1, typeof parsed.secondsLeft === 'number' ? parsed.secondsLeft : parsed.totalSeconds),
-      isRunning: false,
-      endTimeMs: null,
-      sessionStartAt: parsed.sessionStartAt ?? null,
-      cycleCount: typeof parsed.cycleCount === 'number' ? parsed.cycleCount : 0,
-      pendingPlusFive: Boolean(parsed.pendingPlusFive),
-    };
+    localStorage.setItem(TIMER_STORAGE_KEY, JSON.stringify(state));
   } catch {
-    return fallback;
+    // ignore storage errors
   }
 }
 
@@ -125,10 +87,60 @@ function loadInitialStore(): RedyStore {
   return createEmptyStore();
 }
 
-function getDurationForMode(mode: PomodoroMode, settings: PomodoroSettings): number {
-  if (mode === 'work') return settings.workMinutes * 60;
-  if (mode === 'shortBreak') return settings.shortBreakMinutes * 60;
-  return settings.longBreakMinutes * 60;
+function loadInitialTimerState(settings: PomodoroSettings): PersistedTimerState {
+  const fallbackDur = getDurationForMode('work', settings);
+  const fallback: PersistedTimerState = {
+    mode: 'work',
+    totalSeconds: fallbackDur,
+    secondsLeft: fallbackDur,
+    isRunning: false,
+    endTimeMs: null,
+    sessionStartAt: null,
+    cycleCount: 0,
+    pendingPlusFive: false,
+  };
+  try {
+    const raw = localStorage.getItem(TIMER_STORAGE_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<PersistedTimerState>;
+    if (!parsed || !parsed.mode || typeof parsed.totalSeconds !== 'number') return fallback;
+
+    const validMode: PomodoroMode =
+      parsed.mode === 'work' || parsed.mode === 'shortBreak' || parsed.mode === 'longBreak'
+        ? parsed.mode
+        : 'work';
+
+    const safeTotal = Math.max(60, Math.round(parsed.totalSeconds));
+
+    if (parsed.isRunning && typeof parsed.endTimeMs === 'number') {
+      const remaining = Math.ceil((parsed.endTimeMs - Date.now()) / 1000);
+      return {
+        mode: validMode,
+        totalSeconds: safeTotal,
+        secondsLeft: Math.max(0, remaining),
+        isRunning: true,
+        endTimeMs: parsed.endTimeMs,
+        sessionStartAt: parsed.sessionStartAt ?? null,
+        cycleCount: typeof parsed.cycleCount === 'number' ? parsed.cycleCount : 0,
+        pendingPlusFive: Boolean(parsed.pendingPlusFive),
+      };
+    }
+
+    const savedLeft =
+      typeof parsed.secondsLeft === 'number' ? Math.max(1, Math.round(parsed.secondsLeft)) : safeTotal;
+    return {
+      mode: validMode,
+      totalSeconds: safeTotal,
+      secondsLeft: Math.min(safeTotal, savedLeft),
+      isRunning: false,
+      endTimeMs: null,
+      sessionStartAt: parsed.sessionStartAt ?? null,
+      cycleCount: typeof parsed.cycleCount === 'number' ? parsed.cycleCount : 0,
+      pendingPlusFive: Boolean(parsed.pendingPlusFive),
+    };
+  } catch {
+    return fallback;
+  }
 }
 
 export const App: React.FC = () => {
@@ -155,68 +167,49 @@ export const App: React.FC = () => {
     storeRef.current = store;
   }, [store]);
 
-  // Helper to mutate store AND stamp updatedAt so cross-PC sync knows which copy is newer
+  // Helper to mutate store AND stamp updatedAt synchronously
   const updateStore = useCallback((updater: (prev: RedyStore) => RedyStore) => {
     setStore((prev) => {
-      const next = updater(prev);
-      return { ...next, updatedAt: new Date().toISOString() };
+      const next = { ...updater(prev), updatedAt: new Date().toISOString() };
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      storeRef.current = next;
+      return next;
     });
   }, []);
 
-  // Timer state (hydrated from localStorage so reloading the page preserves the exact running/paused Pomodoro)
-  const initialTimerRef = useRef<PersistedTimerState | null>(null);
-  if (!initialTimerRef.current) {
-    initialTimerRef.current = loadInitialTimerState(store.settings);
-  }
-  const [mode, setMode] = useState<PomodoroMode>(initialTimerRef.current.mode);
-  const [totalSeconds, setTotalSeconds] = useState<number>(initialTimerRef.current.totalSeconds);
-  const [secondsLeft, setSecondsLeft] = useState<number>(initialTimerRef.current.secondsLeft);
-  const [isRunning, setIsRunning] = useState<boolean>(initialTimerRef.current.isRunning);
-  const [cycleCount, setCycleCount] = useState<number>(initialTimerRef.current.cycleCount);
-  const [pendingPlusFive, setPendingPlusFive] = useState<boolean>(initialTimerRef.current.pendingPlusFive);
+  // === SINGLE ATOMIC TIMER STATE (synchronously persisted to localStorage!) ===
+  const [timer, setTimer] = useState<PersistedTimerState>(() => loadInitialTimerState(store.settings));
+  const timerRef = useRef<PersistedTimerState>(timer);
+  useEffect(() => {
+    timerRef.current = timer;
+  }, [timer]);
 
-  const sessionStartRef = useRef<string | null>(initialTimerRef.current.sessionStartAt);
-  const endTimeRef = useRef<number | null>(initialTimerRef.current.endTimeMs);
+  const commitTimer = useCallback(
+    (updater: PersistedTimerState | ((prev: PersistedTimerState) => PersistedTimerState)) => {
+      setTimer((prev) => {
+        const next = typeof updater === 'function' ? updater(prev) : updater;
+        timerRef.current = next;
+        writeTimerStorage(next);
+        return next;
+      });
+    },
+    []
+  );
 
-  // Persist live timer state to localStorage on every state change
+  // Flush exact timer snapshot on pagehide / beforeunload as an extra safeguard
   useEffect(() => {
-    try {
-      const snapshot: PersistedTimerState = {
-        mode,
-        totalSeconds,
-        secondsLeft,
-        isRunning,
-        endTimeMs: isRunning ? endTimeRef.current : null,
-        sessionStartAt: sessionStartRef.current,
-        cycleCount,
-        pendingPlusFive,
-      };
-      localStorage.setItem(TIMER_STORAGE_KEY, JSON.stringify(snapshot));
-    } catch {
-      // ignore storage errors
-    }
-  }, [mode, totalSeconds, secondsLeft, isRunning, cycleCount, pendingPlusFive]);
-
-  const modeRef = useRef(mode);
-  const totalSecondsRef = useRef(totalSeconds);
-  const secondsLeftRef = useRef(secondsLeft);
-  const cycleCountRef = useRef(cycleCount);
-  const settingsRef = useRef(store.settings);
-  useEffect(() => {
-    modeRef.current = mode;
-  }, [mode]);
-  useEffect(() => {
-    totalSecondsRef.current = totalSeconds;
-  }, [totalSeconds]);
-  useEffect(() => {
-    secondsLeftRef.current = secondsLeft;
-  }, [secondsLeft]);
-  useEffect(() => {
-    cycleCountRef.current = cycleCount;
-  }, [cycleCount]);
-  useEffect(() => {
-    settingsRef.current = store.settings;
-  }, [store.settings]);
+    const flush = () => writeTimerStorage(timerRef.current);
+    window.addEventListener('beforeunload', flush);
+    window.addEventListener('pagehide', flush);
+    return () => {
+      window.removeEventListener('beforeunload', flush);
+      window.removeEventListener('pagehide', flush);
+    };
+  }, []);
 
   // Modal state
   const [modalOpen, setModalOpen] = useState<boolean>(false);
@@ -235,7 +228,7 @@ export const App: React.FC = () => {
     return () => clearTimeout(t);
   }, [toast]);
 
-  // Persist to localStorage automatically
+  // Persist store to localStorage
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
@@ -245,7 +238,6 @@ export const App: React.FC = () => {
   }, [store]);
 
   // === GITHUB GIST AUTO-SYNC ===
-  // 1. Pull newer remote data on initial load & whenever tab regains focus
   const pullIfRemoteNewer = useCallback(
     async (silent = true) => {
       const cfg = syncConfigRef.current;
@@ -259,14 +251,17 @@ export const App: React.FC = () => {
         if (res.action === 'pulled') {
           skipNextAutoPushRef.current = true;
           setStore(res.store);
-          if (!isRunning && secondsLeftRef.current === totalSecondsRef.current) {
-            const dur = getDurationForMode(modeRef.current, res.store.settings);
-            setTotalSeconds(dur);
-            setSecondsLeft(dur);
+          // Only update timer default duration if timer is stopped AND untouched
+          const cur = timerRef.current;
+          if (!cur.isRunning && cur.secondsLeft === cur.totalSeconds) {
+            const dur = getDurationForMode(cur.mode, res.store.settings);
+            commitTimer({ ...cur, totalSeconds: dur, secondsLeft: dur });
           }
           showToast('Datos sincronizados desde GitHub ✓');
         } else if (!silent) {
-          showToast(res.action === 'created' ? 'Gist privado creado y sincronizado ✓' : 'Sincronizado con GitHub ✓');
+          showToast(
+            res.action === 'created' ? 'Gist privado creado y sincronizado ✓' : 'Sincronizado con GitHub ✓'
+          );
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Error al sincronizar con GitHub';
@@ -276,10 +271,9 @@ export const App: React.FC = () => {
         setIsSyncing(false);
       }
     },
-    [isRunning, showToast]
+    [commitTimer, showToast]
   );
 
-  // Initial pull on mount
   useEffect(() => {
     if (syncConfigRef.current?.token) {
       pullIfRemoteNewer(true);
@@ -287,7 +281,6 @@ export const App: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Re-check remote when switching back to this tab (ideal when moving between 2 computers!)
   useEffect(() => {
     const onVis = () => {
       if (document.visibilityState === 'visible' && syncConfigRef.current?.token) {
@@ -298,7 +291,6 @@ export const App: React.FC = () => {
     return () => document.removeEventListener('visibilitychange', onVis);
   }, [pullIfRemoteNewer]);
 
-  // Debounced auto-push 2s after any local change
   useEffect(() => {
     if (skipNextAutoPushRef.current) {
       skipNextAutoPushRef.current = false;
@@ -307,7 +299,7 @@ export const App: React.FC = () => {
     const cfg = syncConfigRef.current;
     if (!cfg?.token || !cfg.gistId) return;
 
-    const timer = window.setTimeout(async () => {
+    const id = window.setTimeout(async () => {
       setIsSyncing(true);
       try {
         const { syncedAt } = await pushStoreToGist(cfg.token, cfg.gistId, storeRef.current, cfg.passphrase);
@@ -322,20 +314,23 @@ export const App: React.FC = () => {
       }
     }, 2000);
 
-    return () => window.clearTimeout(timer);
+    return () => window.clearTimeout(id);
   }, [store]);
 
   // Update document title with live timer
   useEffect(() => {
-    const label = mode === 'work' ? 'Foco' : mode === 'shortBreak' ? 'Descanso' : 'Descanso largo';
-    document.title = isRunning ? `${formatClock(secondsLeft)} · ${label} — Redy` : 'Redy — Tareas & Pomodoros';
-  }, [isRunning, secondsLeft, mode]);
+    const label =
+      timer.mode === 'work' ? 'Foco' : timer.mode === 'shortBreak' ? 'Descanso' : 'Descanso largo';
+    document.title = timer.isRunning
+      ? `${formatClock(timer.secondsLeft)} · ${label} — Redy`
+      : 'Redy — Tareas & Pomodoros';
+  }, [timer.isRunning, timer.secondsLeft, timer.mode]);
 
   const activeTask = store.tasks.find((t) => t.id === store.activeTaskId) ?? null;
   const activeProject = activeTask ? store.projects.find((p) => p.id === activeTask.projectId) ?? null : null;
 
   const ensureNotificationPermission = useCallback(async () => {
-    if (!settingsRef.current.notificationsEnabled) return;
+    if (!storeRef.current.settings.notificationsEnabled) return;
     if (getNotificationPermission() === 'default') {
       const perm = await requestNotificationPermission();
       setNotifPermission(perm);
@@ -343,12 +338,10 @@ export const App: React.FC = () => {
   }, []);
 
   const logCompletedSession = useCallback(
-    (finishedMode: PomodoroMode, minutesLogged: number) => {
+    (finishedMode: PomodoroMode, minutesLogged: number, startedAtHint: string | null) => {
       if (minutesLogged <= 0) return;
       const endedAt = new Date().toISOString();
-      const startedAt =
-        sessionStartRef.current ?? new Date(Date.now() - minutesLogged * 60000).toISOString();
-      sessionStartRef.current = null;
+      const startedAt = startedAtHint ?? new Date(Date.now() - minutesLogged * 60000).toISOString();
 
       updateStore((prev) => {
         const linkedTask = prev.tasks.find((t) => t.id === prev.activeTaskId) ?? null;
@@ -373,34 +366,32 @@ export const App: React.FC = () => {
 
   const advancePhase = useCallback(
     (completedMode: PomodoroMode, logMinutes: number, fromNaturalEnd: boolean) => {
-      const cfg = settingsRef.current;
+      const cfg = storeRef.current.settings;
+      const curTimer = timerRef.current;
       const currentTask = storeRef.current.tasks.find((t) => t.id === storeRef.current.activeTaskId);
-      if (logMinutes > 0) logCompletedSession(completedMode, logMinutes);
+
+      if (logMinutes > 0) logCompletedSession(completedMode, logMinutes, curTimer.sessionStartAt);
       if (cfg.soundEnabled) playChime(completedMode, 3);
 
       const shouldAutoStart = cfg.autoStartBreaks;
 
       if (completedMode === 'work') {
-        const nextCycle = cycleCountRef.current + 1;
-        cycleCountRef.current = nextCycle;
-        setCycleCount(nextCycle);
+        const nextCycle = curTimer.cycleCount + 1;
         const nextMode: PomodoroMode =
           nextCycle % cfg.longBreakInterval === 0 ? 'longBreak' : 'shortBreak';
         const nextDur = getDurationForMode(nextMode, cfg);
-        modeRef.current = nextMode;
-        totalSecondsRef.current = nextDur;
-        setMode(nextMode);
-        setTotalSeconds(nextDur);
-        setSecondsLeft(nextDur);
+        const nowIso = new Date().toISOString();
 
-        if (shouldAutoStart) {
-          sessionStartRef.current = new Date().toISOString();
-          endTimeRef.current = Date.now() + nextDur * 1000;
-          setIsRunning(true);
-        } else {
-          endTimeRef.current = null;
-          setIsRunning(false);
-        }
+        commitTimer({
+          mode: nextMode,
+          totalSeconds: nextDur,
+          secondsLeft: nextDur,
+          isRunning: shouldAutoStart,
+          endTimeMs: shouldAutoStart ? Date.now() + nextDur * 1000 : null,
+          sessionStartAt: shouldAutoStart ? nowIso : null,
+          cycleCount: nextCycle,
+          pendingPlusFive: false,
+        });
 
         const nextLabel =
           nextMode === 'longBreak'
@@ -419,20 +410,18 @@ export const App: React.FC = () => {
         showToast(`Bloque completado${msgSuffix} · Empieza ${nextLabel}`);
       } else {
         const nextDur = getDurationForMode('work', cfg);
-        modeRef.current = 'work';
-        totalSecondsRef.current = nextDur;
-        setMode('work');
-        setTotalSeconds(nextDur);
-        setSecondsLeft(nextDur);
+        const nowIso = new Date().toISOString();
 
-        if (shouldAutoStart) {
-          sessionStartRef.current = new Date().toISOString();
-          endTimeRef.current = Date.now() + nextDur * 1000;
-          setIsRunning(true);
-        } else {
-          endTimeRef.current = null;
-          setIsRunning(false);
-        }
+        commitTimer({
+          mode: 'work',
+          totalSeconds: nextDur,
+          secondsLeft: nextDur,
+          isRunning: shouldAutoStart,
+          endTimeMs: shouldAutoStart ? Date.now() + nextDur * 1000 : null,
+          sessionStartAt: shouldAutoStart ? nowIso : null,
+          cycleCount: curTimer.cycleCount,
+          pendingPlusFive: false,
+        });
 
         if (fromNaturalEnd && cfg.notificationsEnabled) {
           const taskPart = currentTask ? ` con «${currentTask.title}»` : '';
@@ -451,129 +440,159 @@ export const App: React.FC = () => {
         );
       }
     },
-    [logCompletedSession, showToast]
+    [commitTimer, logCompletedSession, showToast]
   );
 
-  // Drift-free timestamp countdown
+  // Drift-free timestamp countdown loop
   useEffect(() => {
-    if (!isRunning) {
-      endTimeRef.current = null;
-      return;
-    }
+    if (!timer.isRunning || !timer.endTimeMs) return;
 
-    if (!endTimeRef.current) {
-      endTimeRef.current = Date.now() + secondsLeft * 1000;
-    }
-
-    const id = window.setInterval(() => {
-      if (!endTimeRef.current) return;
-      const remaining = Math.ceil((endTimeRef.current - Date.now()) / 1000);
+    const tick = () => {
+      const cur = timerRef.current;
+      if (!cur.isRunning || !cur.endTimeMs) return;
+      const remaining = Math.ceil((cur.endTimeMs - Date.now()) / 1000);
       if (remaining <= 0) {
-        const finishedMode = modeRef.current;
-        const actualMinutes = Math.max(1, Math.round(totalSecondsRef.current / 60));
-        const cfg = settingsRef.current;
-
-        if (finishedMode === 'work' && cfg.offerPlusFive) {
-          endTimeRef.current = null;
-          setSecondsLeft(0);
-          setIsRunning(false);
+        const actualMinutes = Math.max(1, Math.round(cur.totalSeconds / 60));
+        const cfg = storeRef.current.settings;
+        if (cur.mode === 'work' && cfg.offerPlusFive) {
+          commitTimer({
+            ...cur,
+            secondsLeft: 0,
+            isRunning: false,
+            endTimeMs: null,
+            pendingPlusFive: true,
+          });
           if (cfg.soundEnabled) playChime('work', 3);
           if (cfg.notificationsEnabled) {
             sendSystemNotification('¡Pomodoro terminado!', '¿Quieres añadir +5 min extra o pasar al descanso?');
           }
-          setPendingPlusFive(true);
         } else {
-          advancePhase(finishedMode, actualMinutes, true);
+          advancePhase(cur.mode, actualMinutes, true);
         }
-      } else {
-        setSecondsLeft(remaining);
+      } else if (remaining !== cur.secondsLeft) {
+        commitTimer({ ...cur, secondsLeft: remaining });
       }
-    }, 250);
+    };
 
+    tick();
+    const id = window.setInterval(tick, 250);
     return () => window.clearInterval(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isRunning, advancePhase]);
+  }, [timer.isRunning, timer.endTimeMs, advancePhase, commitTimer]);
 
   const handleSwitchMode = (nextMode: PomodoroMode) => {
-    setIsRunning(false);
-    setPendingPlusFive(false);
-    sessionStartRef.current = null;
-    endTimeRef.current = null;
     const dur = getDurationForMode(nextMode, store.settings);
-    setMode(nextMode);
-    setTotalSeconds(dur);
-    setSecondsLeft(dur);
+    commitTimer((prev) => ({
+      ...prev,
+      mode: nextMode,
+      totalSeconds: dur,
+      secondsLeft: dur,
+      isRunning: false,
+      endTimeMs: null,
+      sessionStartAt: null,
+      pendingPlusFive: false,
+    }));
   };
 
   const handleToggleRun = () => {
-    setPendingPlusFive(false);
     ensureNotificationPermission();
-    setIsRunning((prev) => {
-      const next = !prev;
-      if (next) {
-        if (!sessionStartRef.current) {
-          sessionStartRef.current = new Date().toISOString();
-        }
-        endTimeRef.current = Date.now() + secondsLeft * 1000;
-      } else {
-        endTimeRef.current = null;
+    commitTimer((prev) => {
+      if (prev.isRunning) {
+        const remaining = prev.endTimeMs
+          ? Math.max(1, Math.ceil((prev.endTimeMs - Date.now()) / 1000))
+          : prev.secondsLeft;
+        return {
+          ...prev,
+          secondsLeft: remaining,
+          isRunning: false,
+          endTimeMs: null,
+          pendingPlusFive: false,
+        };
       }
-      return next;
+      const startLeft = Math.max(1, prev.secondsLeft);
+      return {
+        ...prev,
+        secondsLeft: startLeft,
+        isRunning: true,
+        endTimeMs: Date.now() + startLeft * 1000,
+        sessionStartAt: prev.sessionStartAt ?? new Date().toISOString(),
+        pendingPlusFive: false,
+      };
     });
   };
 
   const handleReset = () => {
-    setIsRunning(false);
-    setPendingPlusFive(false);
-    sessionStartRef.current = null;
-    endTimeRef.current = null;
-    const dur = getDurationForMode(mode, store.settings);
-    setTotalSeconds(dur);
-    setSecondsLeft(dur);
+    commitTimer((prev) => {
+      const dur = getDurationForMode(prev.mode, store.settings);
+      return {
+        ...prev,
+        totalSeconds: dur,
+        secondsLeft: dur,
+        isRunning: false,
+        endTimeMs: null,
+        sessionStartAt: null,
+        pendingPlusFive: false,
+      };
+    });
   };
 
   const handleSkip = () => {
-    setPendingPlusFive(false);
-    const elapsedSec = totalSeconds - secondsLeft;
+    const cur = timerRef.current;
+    const elapsedSec = cur.totalSeconds - cur.secondsLeft;
     const elapsedMins = elapsedSec >= 60 ? Math.round(elapsedSec / 60) : 0;
-    advancePhase(mode, elapsedMins, false);
+    advancePhase(cur.mode, elapsedMins, false);
   };
 
   const handleNudgeMinutes = (deltaMin: number) => {
     const deltaSec = deltaMin * 60;
-    const nextLeft = Math.max(60, secondsLeft + deltaSec);
-    const nextTotal = Math.max(nextLeft, totalSeconds + deltaSec);
-    setSecondsLeft(nextLeft);
-    setTotalSeconds(nextTotal);
-    if (isRunning) {
-      endTimeRef.current = Date.now() + nextLeft * 1000;
-    }
+    commitTimer((prev) => {
+      const baseLeft =
+        prev.isRunning && prev.endTimeMs
+          ? Math.max(1, Math.ceil((prev.endTimeMs - Date.now()) / 1000))
+          : prev.secondsLeft;
+      const nextLeft = Math.max(60, baseLeft + deltaSec);
+      const nextTotal = Math.max(nextLeft, prev.totalSeconds + deltaSec);
+      return {
+        ...prev,
+        secondsLeft: nextLeft,
+        totalSeconds: nextTotal,
+        endTimeMs: prev.isRunning ? Date.now() + nextLeft * 1000 : null,
+      };
+    });
   };
 
   const handleUpdateSettings = (patch: Partial<PomodoroSettings>) => {
-    updateStore((prev) => {
-      const nextSettings = { ...prev.settings, ...patch };
-      if (!isRunning) {
-        const dur = getDurationForMode(mode, nextSettings);
-        setTotalSeconds(dur);
-        setSecondsLeft(dur);
-      }
-      return { ...prev, settings: nextSettings };
+    const nextSettings = { ...store.settings, ...patch };
+    updateStore((prev) => ({ ...prev, settings: { ...prev.settings, ...patch } }));
+    commitTimer((prev) => {
+      if (prev.isRunning) return prev;
+      const dur = getDurationForMode(prev.mode, nextSettings);
+      return { ...prev, totalSeconds: dur, secondsLeft: dur, endTimeMs: null };
     });
     setNotifPermission(getNotificationPermission());
   };
 
   const handleApplyPreset = (workMin: number, shortMin: number, longMin: number) => {
-    handleUpdateSettings({
-      workMinutes: workMin,
-      shortBreakMinutes: shortMin,
-      longBreakMinutes: longMin,
+    updateStore((prev) => ({
+      ...prev,
+      settings: {
+        ...prev.settings,
+        workMinutes: workMin,
+        shortBreakMinutes: shortMin,
+        longBreakMinutes: longMin,
+      },
+    }));
+    commitTimer((prev) => {
+      const nextDur = (prev.mode === 'work' ? workMin : prev.mode === 'shortBreak' ? shortMin : longMin) * 60;
+      return {
+        ...prev,
+        totalSeconds: nextDur,
+        secondsLeft: nextDur,
+        isRunning: false,
+        endTimeMs: null,
+        sessionStartAt: null,
+        pendingPlusFive: false,
+      };
     });
-    setIsRunning(false);
-    endTimeRef.current = null;
-    const nextDur = (mode === 'work' ? workMin : mode === 'shortBreak' ? shortMin : longMin) * 60;
-    setTotalSeconds(nextDur);
-    setSecondsLeft(nextDur);
     showToast(`Preset aplicado: ${workMin}/${shortMin} min`);
   };
 
@@ -590,13 +609,16 @@ export const App: React.FC = () => {
       tasks: prev.tasks.map((t) => (t.id === taskId && t.status === 'todo' ? { ...t, status: 'inProgress' } : t)),
     }));
     const dur = store.settings.workMinutes * 60;
-    setMode('work');
-    setTotalSeconds(dur);
-    setSecondsLeft(dur);
-    setPendingPlusFive(false);
-    sessionStartRef.current = new Date().toISOString();
-    endTimeRef.current = Date.now() + dur * 1000;
-    setIsRunning(true);
+    commitTimer((prev) => ({
+      ...prev,
+      mode: 'work',
+      totalSeconds: dur,
+      secondsLeft: dur,
+      isRunning: true,
+      endTimeMs: Date.now() + dur * 1000,
+      sessionStartAt: new Date().toISOString(),
+      pendingPlusFive: false,
+    }));
     setActiveTab('board');
     const t = store.tasks.find((item) => item.id === taskId);
     if (t) showToast(`Foco iniciado: ${t.title}`);
@@ -702,11 +724,16 @@ export const App: React.FC = () => {
         return;
       }
       updateStore(() => parsed);
-      const dur = getDurationForMode(mode, parsed.settings);
-      setTotalSeconds(dur);
-      setSecondsLeft(dur);
-      setIsRunning(false);
-      endTimeRef.current = null;
+      const dur = getDurationForMode(timer.mode, parsed.settings);
+      commitTimer((prev) => ({
+        ...prev,
+        totalSeconds: dur,
+        secondsLeft: dur,
+        isRunning: false,
+        endTimeMs: null,
+        sessionStartAt: null,
+        pendingPlusFive: false,
+      }));
       showToast(`Copia importada (${parsed.tasks.length} tareas)`);
     } catch {
       showToast('Error al leer el archivo JSON');
@@ -730,9 +757,11 @@ export const App: React.FC = () => {
       if (res.action === 'pulled') {
         skipNextAutoPushRef.current = true;
         setStore(res.store);
-        const dur = getDurationForMode(modeRef.current, res.store.settings);
-        setTotalSeconds(dur);
-        setSecondsLeft(dur);
+        const cur = timerRef.current;
+        if (!cur.isRunning && cur.secondsLeft === cur.totalSeconds) {
+          const dur = getDurationForMode(cur.mode, res.store.settings);
+          commitTimer({ ...cur, totalSeconds: dur, secondsLeft: dur });
+        }
         showToast(`Conectado · ${res.store.tasks.length} tareas descargadas de GitHub ✓`);
       } else {
         showToast(
@@ -784,9 +813,11 @@ export const App: React.FC = () => {
       );
       skipNextAutoPushRef.current = true;
       setStore(remoteStore);
-      const dur = getDurationForMode(modeRef.current, remoteStore.settings);
-      setTotalSeconds(dur);
-      setSecondsLeft(dur);
+      const cur = timerRef.current;
+      if (!cur.isRunning && cur.secondsLeft === cur.totalSeconds) {
+        const dur = getDurationForMode(cur.mode, remoteStore.settings);
+        commitTimer({ ...cur, totalSeconds: dur, secondsLeft: dur });
+      }
       const nextCfg = { ...syncConfig, lastSyncedAt: new Date().toISOString() };
       saveSyncConfig(nextCfg);
       setSyncConfig(nextCfg);
@@ -813,9 +844,9 @@ export const App: React.FC = () => {
       ? 'var(--redy-long)'
       : activeTab === 'modes'
       ? 'var(--redy-short)'
-      : mode === 'work'
+      : timer.mode === 'work'
       ? 'var(--redy-work)'
-      : mode === 'shortBreak'
+      : timer.mode === 'shortBreak'
       ? 'var(--redy-short)'
       : 'var(--redy-long)';
 
@@ -919,7 +950,12 @@ export const App: React.FC = () => {
             }}
           >
             <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
-              <path d="M7 2.2V9M7 9L4.4 6.4M7 9L9.6 6.4M2.5 11.4H11.5" stroke="#0B0B0B" strokeWidth="1.4" strokeLinecap="square" />
+              <path
+                d="M7 2.2V9M7 9L4.4 6.4M7 9L9.6 6.4M2.5 11.4H11.5"
+                stroke="#0B0B0B"
+                strokeWidth="1.4"
+                strokeLinecap="square"
+              />
             </svg>
             <span>Exportar copia</span>
           </button>
@@ -930,12 +966,12 @@ export const App: React.FC = () => {
       {activeTab === 'board' && (
         <main className="redy-board-layout">
           <PomodoroPanel
-            mode={mode}
-            secondsLeft={secondsLeft}
-            totalSeconds={totalSeconds}
-            isRunning={isRunning}
-            cycleCount={cycleCount}
-            pendingPlusFive={pendingPlusFive}
+            mode={timer.mode}
+            secondsLeft={timer.secondsLeft}
+            totalSeconds={timer.totalSeconds}
+            isRunning={timer.isRunning}
+            cycleCount={timer.cycleCount}
+            pendingPlusFive={timer.pendingPlusFive}
             settings={store.settings}
             activeTask={activeTask}
             activeProject={activeProject}
@@ -949,16 +985,18 @@ export const App: React.FC = () => {
             onOpenSettings={() => setActiveTab('modes')}
             onCompleteActiveTask={(id) => handleMoveTask(id, 'done')}
             onAcceptPlusFive={() => {
-              setPendingPlusFive(false);
               const extraSec = 5 * 60;
-              setSecondsLeft(extraSec);
-              setTotalSeconds((prev) => prev + extraSec);
-              endTimeRef.current = Date.now() + extraSec * 1000;
-              setIsRunning(true);
+              commitTimer((prev) => ({
+                ...prev,
+                secondsLeft: extraSec,
+                totalSeconds: prev.totalSeconds + extraSec,
+                isRunning: true,
+                endTimeMs: Date.now() + extraSec * 1000,
+                pendingPlusFive: false,
+              }));
             }}
             onDismissPlusFive={() => {
-              setPendingPlusFive(false);
-              advancePhase('work', Math.max(1, Math.round(totalSeconds / 60)), true);
+              advancePhase('work', Math.max(1, Math.round(timerRef.current.totalSeconds / 60)), true);
             }}
           />
 
@@ -967,7 +1005,7 @@ export const App: React.FC = () => {
             projects={store.projects}
             sessions={store.sessions}
             activeTaskId={store.activeTaskId}
-            isTimerRunning={isRunning && mode === 'work'}
+            isTimerRunning={timer.isRunning && timer.mode === 'work'}
             selectedProjectFilter={projectFilter}
             onSelectProjectFilter={setProjectFilter}
             onSelectTask={handleSelectTask}
@@ -999,13 +1037,16 @@ export const App: React.FC = () => {
             onStartMode={(m) => {
               ensureNotificationPermission();
               const dur = getDurationForMode(m, store.settings);
-              setMode(m);
-              setTotalSeconds(dur);
-              setSecondsLeft(dur);
-              setPendingPlusFive(false);
-              sessionStartRef.current = new Date().toISOString();
-              endTimeRef.current = Date.now() + dur * 1000;
-              setIsRunning(true);
+              commitTimer((prev) => ({
+                ...prev,
+                mode: m,
+                totalSeconds: dur,
+                secondsLeft: dur,
+                isRunning: true,
+                endTimeMs: Date.now() + dur * 1000,
+                sessionStartAt: new Date().toISOString(),
+                pendingPlusFive: false,
+              }));
               setActiveTab('board');
             }}
             onSelectTask={handleSelectTask}
@@ -1041,10 +1082,19 @@ export const App: React.FC = () => {
               showToast('Datos de ejemplo restaurados');
             }}
             onClearAllData={() => {
-              updateStore(() => createEmptyStore());
-              setIsRunning(false);
-              endTimeRef.current = null;
-              setCycleCount(0);
+              const empty = createEmptyStore();
+              updateStore(() => empty);
+              const dur = getDurationForMode('work', empty.settings);
+              commitTimer({
+                mode: 'work',
+                totalSeconds: dur,
+                secondsLeft: dur,
+                isRunning: false,
+                endTimeMs: null,
+                sessionStartAt: null,
+                cycleCount: 0,
+                pendingPlusFive: false,
+              });
               showToast('Espacio limpio listo para empezar desde cero');
             }}
           />
